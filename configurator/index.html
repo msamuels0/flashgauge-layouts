@@ -1,16 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  
-<!-- Google tag (gtag.js) -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-2YV72HG61F"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-  gtag('config', 'G-2YV72HG61F');
-</script>
-
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FlashGauge layout studio</title>
@@ -435,7 +425,7 @@
     <span id="identName">no layout loaded</span>
     &nbsp; rev <b id="identRev">—</b>
   </div>
-  <button class="help-btn primary" id="btnHelp" title="How to use the layout studio">Help</button>
+  <button class="help-btn" id="btnHelp" title="How to use the layout studio">Help</button>
 </header>
 
 <main>
@@ -866,7 +856,24 @@
 const LV_MAGIC   = 0x19;
 const CF_RGB565  = 0x12;
 const CF_ARGB8888 = 0x10;
+/* RGB565A8: an RGB565 plane (stride = w*2) followed by an A8 plane whose
+ * stride is half that (= w), which is how LVGL's software blender and
+ * bin decoder read it. Same alpha as ARGB8888 in 3 bytes/pixel instead of 4,
+ * and the panel is 16-bit, so nothing visible is lost. */
+const CF_RGB565A8 = 0x14;
 const HEADER_LEN = 12;
+
+/*
+ * Dash graphics memory (firmware 1.6.3+, source/mcux_config.h). The bin
+ * decoder reads each file image into the LVGL heap whole
+ * (LV_BIN_DECODER_RAM_LOAD); the image cache keeps decoded images there so
+ * they aren't re-read from flash on every redraw.
+ */
+const LVGL_HEAP_BYTES   = 8192 * 1024;   // CONFIG_LV_MEM_SIZE_KILOBYTES
+const IMAGE_CACHE_BYTES = 4194304;       // CONFIG_LV_CACHE_DEF_SIZE
+/* Objects, styles, draw tasks, layers: kept back from the heap for everything
+ * that isn't an image or a font. */
+const HEAP_RESERVE_BYTES = 512 * 1024;
 
 const DISPLAY_PX   = 720;
 const PARTITION_KB = 4096;
@@ -1130,6 +1137,11 @@ function toRgb565(imageData, dither) {
       const i = (y * w + x) * 4;
       const e = (y * w + x) * 3;
 
+      /* A fully transparent pixel never shows, and the browser hands back
+       * black for its colour: keep it out of the error diffusion so it doesn't
+       * darken the visible edge next to it. */
+      if (data[i + 3] === 0) { out[o++] = 0; out[o++] = 0; continue; }
+
       let r = data[i], g = data[i + 1], b = data[i + 2];
       if (dither) { r += err[e]; g += err[e + 1]; b += err[e + 2]; }
 
@@ -1173,22 +1185,58 @@ function buildLvglImage(pixels, w, h, cf = CF_RGB565) {
 }
 
 /*
- * ARGB8888 for artwork that needs transparency -- warning lamps and needles
- * sit on top of the background, so their surrounding pixels must be
- * see-through, and RGB565 has no alpha channel to carry that.
- * LVGL stores these as lv_color32_t, which is blue, green, red, alpha in
- * memory order.
+ * RGB565A8 for artwork that needs transparency -- warning lamps, needles and
+ * overlays sit on top of other things, so their surrounding pixels must be
+ * see-through, and RGB565 has no alpha channel to carry that. Until v20 this
+ * was ARGB8888; at 4 bytes a pixel a full-screen overlay is 2 MB of the dash's
+ * graphics memory, RGB565A8 makes it 1.5 MB with the same alpha.
  */
-function toArgb8888(imageData) {
+function toRgb565A8(imageData, dither) {
   const { width: w, height: h, data } = imageData;
-  const out = new Uint8Array(w * h * 4);
-  for (let i = 0, o = 0; i < data.length; i += 4, o += 4) {
-    out[o]     = data[i + 2];   // blue
-    out[o + 1] = data[i + 1];   // green
-    out[o + 2] = data[i];       // red
-    out[o + 3] = data[i + 3];   // alpha
-  }
+  const out = new Uint8Array(w * h * 3);
+  out.set(toRgb565(imageData, dither), 0);
+  const a0 = w * h * 2;
+  for (let p = 0; p < w * h; p++) out[a0 + p] = data[p * 4 + 3];
   return out;
+}
+
+/*
+ * Re-encode a stored ARGB8888 .bin (older configurators, other tools) as
+ * RGB565A8. Colour is quantised the way LVGL itself converts ARGB8888 for a
+ * 16-bit display -- truncation, no dither -- so opaque pixels come out exactly
+ * as the dash already drew them. Returns null for anything that isn't a
+ * well-formed ARGB8888 image.
+ */
+function argb8888BinToRgb565A8(bytes) {
+  const h = readLvglHeader(bytes);
+  if (!h || h.magic !== LV_MAGIC || h.cf !== CF_ARGB8888 || !h.w || !h.h) return null;
+  if (h.stride < h.w * 4 || bytes.length < HEADER_LEN + h.stride * h.h) return null;
+  const n = h.w * h.h;
+  const px = new Uint8Array(n * 3);
+  for (let y = 0; y < h.h; y++) {
+    let s = HEADER_LEN + y * h.stride;
+    for (let x = 0; x < h.w; x++, s += 4) {
+      const p = y * h.w + x;
+      const b = bytes[s], g = bytes[s + 1], r = bytes[s + 2], a = bytes[s + 3];
+      const v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+      px[p * 2] = v & 0xFF;
+      px[p * 2 + 1] = v >> 8;
+      px[n * 2 + p] = a;
+    }
+  }
+  return buildLvglImage(px, h.w, h.h, CF_RGB565A8);
+}
+
+/*
+ * What an image costs in the LVGL heap once the dash has decoded it: the
+ * pixel data plus the draw-buffer alignment. JPEG entries decode to RGB565.
+ */
+function decodedImageBytes(bytes) {
+  const h = readLvglHeader(bytes);
+  if (!h || h.magic !== LV_MAGIC) return 0;
+  let len = h.stride * h.h;
+  if (h.cf === CF_RGB565A8) len += (h.stride / 2) * h.h;
+  return len + 64;
 }
 
 function hasTransparency(imageData) {
@@ -1225,7 +1273,7 @@ async function convertImageToLvgl(file, dither, maxDim = Infinity) {
 
   if (hasTransparency(id)) {
     return {
-      bytes: buildLvglImage(toArgb8888(id), w, h, CF_ARGB8888),
+      bytes: buildLvglImage(toRgb565A8(id, dither), w, h, CF_RGB565A8),
       note: `${w}×${h} with transparency${scaled}`, w, h,
     };
   }
@@ -1261,6 +1309,7 @@ function decodeLvgl(bytes) {
   const h = readLvglHeader(bytes);
   if (!h || h.magic !== LV_MAGIC || h.w === 0 || h.h === 0) return null;
   if (bytes.length < HEADER_LEN + h.stride * h.h) return null;
+  if (h.cf === CF_RGB565A8 && bytes.length < HEADER_LEN + h.stride * h.h * 3 / 2) return null;
 
   const c = document.createElement("canvas");
   c.width = h.w; c.height = h.h;
@@ -1278,6 +1327,20 @@ function decodeLvgl(bytes) {
         id.data[d + 1] = (g6 * 255 / 63) | 0;
         id.data[d + 2] = (b5 * 255 / 31) | 0;
         id.data[d + 3] = 255;
+      }
+    }
+  } else if (h.cf === CF_RGB565A8) {
+    const a0 = HEADER_LEN + h.stride * h.h, as = h.stride / 2;
+    for (let y = 0; y < h.h; y++) {
+      let s = HEADER_LEN + y * h.stride;
+      let d = y * h.w * 4;
+      for (let x = 0; x < h.w; x++, s += 2, d += 4) {
+        const v = bytes[s] | (bytes[s + 1] << 8);
+        const r5 = (v >> 11) & 0x1F, g6 = (v >> 5) & 0x3F, b5 = v & 0x1F;
+        id.data[d]     = (r5 * 255 / 31) | 0;
+        id.data[d + 1] = (g6 * 255 / 63) | 0;
+        id.data[d + 2] = (b5 * 255 / 31) | 0;
+        id.data[d + 3] = bytes[a0 + y * as + x];
       }
     }
   } else if (h.cf === CF_ARGB8888) {
@@ -2624,6 +2687,9 @@ $("zoom").addEventListener("change", () => { if (state.bgDirty) commitBackground
 function fmtKB(bytes) {
   return (bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " KB";
 }
+function fmtMB(bytes) {
+  return (bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MB";
+}
 
 function renderAssets() {
   const tb = $("assetRows");
@@ -3565,6 +3631,8 @@ async function importFgl(bytes, fileName) {
   const assets = new Map();
   let bgImg = null;
   const notes = [];
+  const converted = [];
+  let saved = 0;
 
   for (const e of entries) {
     if (e === jsonEntry) continue;
@@ -3583,8 +3651,17 @@ async function importFgl(bytes, fileName) {
     }
     const bg = !bgImg && ![...assets.values()].some(a => a.source === "background") &&
                isBackgroundBin(e.bytes);
-    assets.set(e.path, { bytes: e.bytes, source: bg ? "background" : "file" });
+    const slim = argb8888BinToRgb565A8(e.bytes);
+    if (slim) {
+      converted.push(e.path);
+      saved += decodedImageBytes(e.bytes) - decodedImageBytes(slim);
+    }
+    assets.set(e.path, { bytes: slim || e.bytes, source: bg ? "background" : "file" });
   }
+  if (converted.length)
+    notes.push(`${converted.length} image${converted.length === 1 ? "" : "s"} re-encoded from ` +
+               `ARGB8888 to RGB565A8 (same transparency, ${fmtKB(saved)} less dash memory): ` +
+               converted.join(", "));
 
   resetWorkspace();
   state.doc = doc;
@@ -3841,7 +3918,9 @@ async function addFile(f) {
     try { return await addFontFile(f); } catch (err) { return err.message; }
   }
   ensureDoc();
-  state.assets.set(pathForAddedFile(f.name), { bytes: await readBytes(f), source: "file" });
+  const bytes = await readBytes(f);
+  state.assets.set(pathForAddedFile(f.name),
+                   { bytes: argb8888BinToRgb565A8(bytes) || bytes, source: "file" });
   return null;
 }
 
@@ -3968,8 +4047,43 @@ function validateLayout() {
                 `(fonts-update firmware); share sizes between labels`);
   const ram = [...fsFonts.values()].reduce((s, f) => s + (f ? f.ram : 0), 0);
   if (ram > FONT_RAM_WARN)
-    warns.push(`fonts take about ${fmtKB(ram)} of the dash's 2 MB graphics memory — ` +
+    warns.push(`fonts take about ${fmtKB(ram)} of the dash's ${fmtMB(LVGL_HEAP_BYTES)} graphics memory — ` +
                `consider fewer sizes or "Only what its labels show"`);
+
+  /*
+   * Images from files: the dash reads each one into the LVGL heap whole to draw
+   * it, and its image cache keeps them there. An image bigger than the heap
+   * left over after fonts and objects is never drawn (LVGL logs "No memory for
+   * rgb file read" on every frame and the area stays empty). Images that don't
+   * all fit the cache still draw, but are re-read from flash on every redraw.
+   */
+  const imgs = [];
+  for (const [path, req] of requiredAssets()) {
+    if (req.kind !== "img") continue;
+    const a = state.assets.get(path);
+    if (!a) continue;   // compiled-in artwork lives in flash, not the heap
+    imgs.push({ path, users: req.users, dec: decodedImageBytes(a.bytes),
+                cf: readLvglHeader(a.bytes)?.cf });
+  }
+  const room = LVGL_HEAP_BYTES - HEAP_RESERVE_BYTES - ram;
+  let imgTotal = 0;
+  for (const im of imgs) {
+    imgTotal += im.dec;
+    const who = im.users.join(", ");
+    if (im.dec > room)
+      errors.push(`${who}: ${im.path} needs ${fmtKB(im.dec)} of graphics memory to draw and ` +
+                  `only about ${fmtKB(room)} is free — the dash shows nothing there; make it smaller`);
+    else if (im.dec > IMAGE_CACHE_BYTES)
+      warns.push(`${who}: ${im.path} (${fmtKB(im.dec)} decoded) is bigger than the dash's ` +
+                 `${fmtMB(IMAGE_CACHE_BYTES)} image cache — it's re-read from flash on every redraw`);
+    if (im.cf === CF_ARGB8888)
+      warns.push(`${who}: ${im.path} is ARGB8888 — open the layout again in this version ` +
+                 `to re-encode it as RGB565A8 and save a quarter of its memory`);
+  }
+  if (imgs.length > 1 && imgTotal > IMAGE_CACHE_BYTES && imgs.every(im => im.dec <= IMAGE_CACHE_BYTES))
+    warns.push(`images take ${fmtKB(imgTotal)} decoded, more than the dash's ` +
+               `${fmtMB(IMAGE_CACHE_BYTES)} image cache — some are re-read from flash on ` +
+               `every redraw, so the display updates more slowly`);
   for (const [path, sig] of state.fontFail)
     if (state.assets.has(path) || fontSources().some(s => (s.sizes || []).some(
           z => fontPathFor(fontName(s.base, z)) === path)))
@@ -4963,16 +5077,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const name = decodeURIComponent(url.pathname.split("/").pop() || "layout.fglayout");
     await importFgl(bytes, name);
-
-    // Track successfully opened gallery layouts
-    if (typeof gtag === 'function') {
-      gtag('event', 'configurator_open', {
-        layout_name: state.name,
-        layout_file: name,
-        layout_source: 'gallery'
-      });
-    }
-
     const target = document.getElementById("layoutBlock");
     if (target) target.scrollIntoView({ block: "start" });
   } catch (err) {
@@ -4980,5 +5084,27 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
 });
 </script>
+
+<script>
+/* Gallery integration: /configurator/?layout=/layouts/example.fglayout */
+window.addEventListener("DOMContentLoaded", async () => {
+  const layoutUrl = new URL(window.location.href).searchParams.get("layout");
+  if (!layoutUrl) return;
+  try {
+    say("layoutStatus", "Opening gallery layout…");
+    const url = new URL(layoutUrl, window.location.href);
+    const response = await fetch(url.href, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const name = decodeURIComponent(url.pathname.split("/").pop() || "layout.fglayout");
+    await importFgl(bytes, name);
+    const target = document.getElementById("layoutBlock");
+    if (target) target.scrollIntoView({ block: "start" });
+  } catch (err) {
+    say("layoutStatus", `Could not open the hosted layout: ${err.message}`, true);
+  }
+});
+</script>
+
 </body>
 </html>
