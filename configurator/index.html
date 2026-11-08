@@ -625,6 +625,17 @@
         <p class="curve-note" id="vehTireOut">Rolling circumference of the wheel the speed sensor reads.
           Tire size gives an estimate; a roll-out measurement is better.</p>
 
+        <div class="subhead">Gears</div>
+        <div class="field"><label>Number of gears</label>
+          <div class="pair tight"><input type="number" id="vehGears" min="0" max="8" step="1">
+            <span class="unit">0 = no gear indicator</span></div></div>
+        <div class="field"><label>Gear ratios</label>
+          <div class="pair tight"><input type="text" id="vehGearRatios" placeholder="learned by the dash">
+            <button id="btnVehGearClear">Clear</button></div></div>
+        <p class="curve-note" id="vehGearNote">The dash learns the ratios by itself as the bike is ridden
+          through the gears, and saves them here. Leave this empty for a new bike. After a sprocket
+          change, use <i>Learn gears</i> in the app.</p>
+
         <div id="vehCurves"></div>
 
         <div class="row" style="margin-top:18px">
@@ -794,6 +805,12 @@
         speed-sensor pulses per wheel turn.</li>
       <li><b>Wheel:</b> rolling circumference in mm. Type a tire size (such as 180/55-17) for an
         estimate; measuring a roll-out is more accurate.</li>
+      <li><b>Gears:</b> how many gears the bike has. The dash learns the gear ratios itself the
+        first time the bike is ridden through the gears, so leave the ratios empty. After a
+        sprocket change, tap <i>Learn gears</i> in the app and ride a couple of gears; the dash
+        shows its progress and saves the new ratios when you stop. To show the gear, add a label
+        bound to <b>gear</b> with <i>Value → text</i>: 0 → N, 1 → 1, … and a default of "-" for
+        "between gears".</li>
       <li><b>Temperature curves:</b> sender reading against temperature for oil and coolant.
         <i>Generate from an NTC sender</i> fills one in from the sender's datasheet values. A curve
         left empty hides that reading.</li>
@@ -933,6 +950,10 @@ const CHANNELS = [   /* generated from channels.json -- edit that, not this */
   { key: "clock_h", label: "clock hours", kind: "value", unit: "none", sample: 1 },
   { key: "clock_m", label: "clock minutes", kind: "value", unit: "none", sample: 53 },
   { key: "clock_pm", label: "clock is PM", kind: "flag", unit: "none", sample: 1 },
+  { key: "battery", label: "battery voltage", kind: "value", unit: "volts", sample: 126 },
+  { key: "battery_ok", label: "battery voltage measured", kind: "flag", unit: "none", sample: 1 },
+  { key: "gear", label: "gear", kind: "value", unit: "none", sample: 3 },
+  { key: "gear_ok", label: "gear ratios known", kind: "flag", unit: "none", sample: 1 },
 ];
 /* END channels.json */
 const SAMPLE = Object.fromEntries(CHANNELS.map(c => [c.key, c.sample]));
@@ -956,6 +977,7 @@ function unitLabel(chanKey) {
     case "speed":    return u.speed === "kph" ? " km/h" : " mph";
     case "distance": return u.speed === "kph" ? " km" : " mi";
     case "temp":     return u.temp === "c" ? "°C" : "°F";
+    case "volts":    return " V";     /* fixed: not part of the units block */
     default:         return "";
   }
 }
@@ -965,6 +987,7 @@ function chanLabel(c) {
   if (c.unit === "speed")    return `${c.label} (0.1${unitLabel(c.key)})`;
   if (c.unit === "distance") return `${c.label} (0.1${unitLabel(c.key)})`;
   if (c.unit === "temp")     return `${c.label} (${unitLabel(c.key)})`;
+  if (c.unit === "volts")    return `${c.label} (0.1 V)`;
   if (c.kind === "time")     return `${c.label} (${u.clock})`;
   return c.label;
 }
@@ -1016,6 +1039,7 @@ function fmtDefaults(channel) {
   const b = { channel, format: "%d" };
   if (c && (c.unit === "distance"))       { b.decimals = 1; b.suffix = "auto"; }
   else if (c && c.unit === "temp")        { b.suffix = "auto"; b.hide_when = channel + "_ok"; }
+  else if (c && c.unit === "volts")       { b.decimals = 1; b.suffix = "auto"; b.hide_when = channel + "_ok"; }
   return b;
 }
 
@@ -4264,6 +4288,7 @@ $("btnExport").onclick = async () => {
  *   whole file <= 12032 bytes (FG_ADAPTER_CONFIG_MAX)
  * ------------------------------------------------------------------ */
 const VEH_DEFAULTS = { rpm_pulses_per_rev: 2, speed_pulses_per_rev: 4, wheel_circ_mm: 432 };
+const GEAR_MAX = 8;              /* FG_GEAR_MAX */
 const CURVE_MAX_PTS = 16;
 const ADAPTER_CONFIG_MAX = 12032;
 const ADC_MAX = 4095;
@@ -4276,7 +4301,7 @@ const vehicle = { doc: null, name: "vehicle.json", curves: {} };
 function looksLikeVehicle(doc) {
   return doc && typeof doc === "object" && !Array.isArray(doc) && !("elements" in doc) &&
     ["rpm_pulses_per_rev", "speed_pulses_per_rev", "wheel_circ_mm",
-     "oil_temp_curve", "coolant_temp_curve"].some(k => k in doc);
+     "oil_temp_curve", "coolant_temp_curve", "gears"].some(k => k in doc);
 }
 
 function vehLoad(doc, name, note) {
@@ -4292,6 +4317,8 @@ function vehLoad(doc, name, note) {
   $("vehRpmPpr").value   = doc.rpm_pulses_per_rev   ?? VEH_DEFAULTS.rpm_pulses_per_rev;
   $("vehSpeedPpr").value = doc.speed_pulses_per_rev ?? VEH_DEFAULTS.speed_pulses_per_rev;
   $("vehWheel").value    = doc.wheel_circ_mm        ?? VEH_DEFAULTS.wheel_circ_mm;
+  $("vehGears").value    = Number.isInteger(doc.gears) ? doc.gears : 0;
+  $("vehGearRatios").value = Array.isArray(doc.gear_ratios) ? doc.gear_ratios.join(", ") : "";
   $("vehFields").style.display = "";
   $("vehStatus").classList.add("hidden");
   renderCurves();
@@ -4494,6 +4521,23 @@ function vehBuild() {
   doc.rpm_pulses_per_rev   = int("vehRpmPpr", 1, 16, "Tach pulses");
   doc.speed_pulses_per_rev = int("vehSpeedPpr", 1, 64, "Speed pulses");
   doc.wheel_circ_mm        = int("vehWheel", 100, 4000, "Wheel circumference");
+  const gears = int("vehGears", 0, GEAR_MAX, "Number of gears");
+  if (gears > 0) doc.gears = gears; else delete doc.gears;
+  const rtxt = $("vehGearRatios").value.trim();
+  if (!rtxt || gears === 0) {
+    delete doc.gear_ratios;
+  } else {
+    const r = rtxt.split(/[\s,]+/).filter(Boolean).map(Number);
+    const desc = r.every((v, i) => i === 0 || v < r[i - 1]);
+    if (r.length !== gears)
+      errs.push(`Gear ratios: ${r.length} given for ${gears} gears (clear them and the dash relearns)`);
+    else if (r.some(v => !isFinite(v) || v < 1 || v > 40))
+      errs.push("Gear ratios: each must be a number from 1 to 40 (engine turns per wheel turn)");
+    else if (!desc)
+      errs.push("Gear ratios: list 1st gear first, each smaller than the one before");
+    else
+      doc.gear_ratios = r.map(v => Math.round(v * 1000) / 1000);
+  }
   for (const c of VEH_CURVES) {
     const pts = vehicle.curves[c.key];
     const probs = curveProblems(pts).filter(p => !p.startsWith("the dash keeps"));
@@ -4512,6 +4556,7 @@ function vehBuild() {
 }
 
 $("btnVehOpen").onclick = () => $("fileVehicle").click();
+$("btnVehGearClear").onclick = () => { $("vehGearRatios").value = ""; };
 $("fileVehicle").onchange = async e => {
   const f = e.target.files[0];
   e.target.value = "";
@@ -4651,6 +4696,11 @@ function simTick() {
   ch.coolant_temp_ok = inp.coolant_temp_ok ? 1 : 0;
   ch.oil_temp = ch.oil_temp_ok ? Math.round(inp.oil_temp || 0) : 0;
   ch.coolant_temp = ch.coolant_temp_ok ? Math.round(inp.coolant_temp || 0) : 0;
+  ch.battery_ok = inp.battery_ok ? 1 : 0;
+  ch.battery = ch.battery_ok ? Math.round((inp.battery || 0) * 10) : 0;   /* tenths of V */
+  /* gear: neutral lamp wins; -1 ("between gears") until ratios are known */
+  ch.gear_ok = inp.gear_ok ? 1 : 0;
+  ch.gear = !ch.gear_ok ? -1 : (ch.neutral ? 0 : Math.round(inp.gear ?? -1));
   let minutes = inp.clock;
   if (sim.clockNow) { const n = new Date(); minutes = n.getHours() * 60 + n.getMinutes(); }
   ch.clock = minutes == null ? -1 : minutes;
@@ -4704,12 +4754,16 @@ function simTick() {
 
 /* ---- scenarios: scripted inputs, in real units (mph, deg C) ---- */
 const GEAR_MPH_PER_KRPM = [5.2, 7.6, 9.6, 11.2, 12.5, 13.6];
-function rpmFor(mph, upshift) {
-  if (mph < 0.5) return 1200;
-  /* Upshift at 8500, downshift below 3000: the lowest/highest gear that fits. */
+/* Upshift at 8500, downshift below 3000: the lowest/highest gear that fits. */
+function gearFor(mph, upshift) {
   let g;
   if (upshift) { g = GEAR_MPH_PER_KRPM.findIndex(r => mph / r * 1000 <= 8500); if (g < 0) g = 5; }
   else { g = 5; while (g > 0 && mph / GEAR_MPH_PER_KRPM[g] * 1000 < 3000) g--; }
+  return g;
+}
+function rpmFor(mph, upshift) {
+  if (mph < 0.5) return 1200;
+  const g = gearFor(mph, upshift);
   return Math.max(1200, Math.round(mph / GEAR_MPH_PER_KRPM[g] * 1000));
 }
 
@@ -4728,6 +4782,8 @@ const SCENARIOS = {
       inp.speed = mphToLayout(mph);
       inp.rpm = rpmFor(mph, up) + (mph > 0 ? Math.round(80 * Math.sin(s * 9)) : Math.round(40 * Math.sin(s * 3)));
       inp.neutral = mph < 0.5 && (s < 2.2 || s > 28);
+      inp.gear = mph < 0.5 ? (inp.neutral ? 0 : -1) : gearFor(mph, up) + 1;
+      inp.battery = 14.1 + 0.2 * Math.min(1, mph / 40);   /* charging, a bit more with revs */
       sim.flash.blinker_l = s >= 1.2 && s < 4;
       sim.flash.blinker_r = s >= 20 && s < 23.5;
       inp.brights = s >= 14 && s < 19;
@@ -4744,6 +4800,7 @@ const SCENARIOS = {
       const s = t / 1000;
       inp.neutral = true; inp.speed = 0;
       inp.rpm = Math.round(1100 + 500 * Math.exp(-s / 6) + 30 * Math.sin(s * 4));
+      inp.battery = 14.1;                   /* charging at idle */
       inp.oil_temp_ok = true;
       inp.oil_temp = Math.round(cToLayout(18 + 87 * (1 - Math.exp(-s / 7))));
       if (inp.coolant_temp_ok) inp.coolant_temp = Math.round(cToLayout(18 + 72 * (1 - Math.exp(-s / 5))));
@@ -4807,7 +4864,7 @@ function simUnitLabel(kind) {
   return "";
 }
 
-function simSlider(host, key, label, min, max, step, unit, used) {
+function simSlider(host, key, label, min, max, step, unit, used, dec = 0) {
   const row = document.createElement("div");
   row.className = "sim-row" + (used ? "" : " unused");
   row.title = used ? "" : "This layout doesn't use this channel";
@@ -4816,8 +4873,9 @@ function simSlider(host, key, label, min, max, step, unit, used) {
   inp.type = "range"; inp.min = min; inp.max = max; inp.step = step;
   inp.value = sim.input[key] ?? min;
   inp.dataset.key = key;
+  inp.dataset.dec = dec;
   const out = document.createElement("output");
-  const show = () => { out.textContent = `${Math.round(Number(sim.input[key] ?? 0))}${unit ? " " + unit : ""}`; };
+  const show = () => { out.textContent = `${Number(sim.input[key] ?? 0).toFixed(dec)}${unit ? " " + unit : ""}`; };
   inp.oninput = () => {
     if (sim.scenario) { simStopScenario(); }
     sim.input[key] = Number(inp.value); show();
@@ -4877,13 +4935,15 @@ function simRenderControls() {
   const v = $("simValues"); v.innerHTML = "";
   simSlider(v, "rpm", "RPM", 0, rpmMax, 50, "", used.has("rpm"));
   simSlider(v, "speed", "Speed", 0, speedMax, 1, simUnitLabel("speed"), used.has("speed"));
+  simSlider(v, "gear", "Gear (-1 = between)", -1, GEAR_MAX, 1, "", used.has("gear"));
 
   const L = $("simLamps"); L.innerHTML = "";
   simLamp(L, "blinker_l", "Left blinker", used.has("blinker_l"), true);
   simLamp(L, "blinker_r", "Right blinker", used.has("blinker_r"), true);
   for (const [k, lab] of [["neutral", "Neutral"], ["brights", "High beam"], ["gas", "Low fuel"],
                           ["oil", "Oil pressure"], ["engine", "Check engine"],
-                          ["oil_temp_ok", "Oil temp sender"], ["coolant_temp_ok", "Coolant sender"]])
+                          ["oil_temp_ok", "Oil temp sender"], ["coolant_temp_ok", "Coolant sender"],
+                          ["battery_ok", "Battery sense"], ["gear_ok", "Gears learned"]])
     simLamp(L, k, lab, used.has(k), false);
 
   const m = $("simMore"); m.innerHTML = "";
@@ -4892,6 +4952,7 @@ function simRenderControls() {
   const tMin = degC() ? -20 : 0, tMax = degC() ? 150 : 300;
   simSlider(m, "oil_temp", "Oil temp", tMin, tMax, 1, simUnitLabel("temp"), used.has("oil_temp"));
   simSlider(m, "coolant_temp", "Coolant temp", tMin, tMax, 1, simUnitLabel("temp"), used.has("coolant_temp"));
+  simSlider(m, "battery", "Battery", 9, 16, 0.1, "V", used.has("battery"), 1);
 
   const crow = document.createElement("div");
   crow.className = "sim-row" + (used.has("clock") ? "" : " unused");
@@ -4926,7 +4987,8 @@ function simRefreshReadouts() {
     if (document.activeElement !== inp && sim.input[k] != null) inp.value = sim.input[k];
     const out = inp.parentElement.querySelector("output");
     const unit = out.textContent.replace(/^[-\d.]+\s?/, "");
-    out.textContent = `${Math.round(Number(sim.input[k] ?? 0))}${unit ? " " + unit : ""}`;
+    const dec = Number(inp.dataset.dec) || 0;
+    out.textContent = `${Number(sim.input[k] ?? 0).toFixed(dec)}${unit ? " " + unit : ""}`;
   });
   document.querySelectorAll("#paneSim input[type=number][data-key]").forEach(inp => {
     if (document.activeElement !== inp) inp.value = (sim.input[inp.dataset.key] ?? 0).toFixed(1);
@@ -4960,6 +5022,8 @@ function simReset() {
     odometer: (s.odometer || 0) / 10, trip: (s.trip || 0) / 10,
     oil_temp: Math.round(cToLayout(20)), coolant_temp: Math.round(cToLayout(20)),
     oil_temp_ok: true, coolant_temp_ok: false, clock: null,
+    battery: (s.battery || 126) / 10, battery_ok: true,
+    gear: s.gear ?? 1, gear_ok: true,
   };
   sim.flash = { blinker_l: false, blinker_r: false };
   sim.clockNow = true;
