@@ -1,6 +1,30 @@
 {
   "layouts": [
     {
+      "file": "ivory-cafe-racer-rev3.fglayout",
+      "title": "Ivory Cafe Racer 3",
+      "author": "FlashGauge",
+      "description": "Retro layout"
+    },  
+    {
+      "file": "nineties-sportbike-rev3.fglayout",
+      "title": "90s Rev 3",
+      "author": "FlashGauge",
+      "description": "90s sportbike layout"
+    },   
+    {
+      "file": "arc-tach-rev1.fglayout",
+      "title": "Arc Tach Rev 1",
+      "author": "FlashGauge",
+      "description": "Arc bargraphs layout"
+    },   
+    {
+      "file": "tach-ladder-rev1.fglayout",
+      "title": "Tach Ladder Rev 1",
+      "author": "FlashGauge",
+      "description": "Ladder bargraphs layout"
+    },   
+    {
       "file": "retro-1.fglayout",
       "title": "Retro Rev 1",
       "author": "FlashGauge",
