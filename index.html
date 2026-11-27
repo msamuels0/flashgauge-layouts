@@ -30,13 +30,52 @@ main{max-width:1220px;margin:auto;padding:30px 28px 56px}.intro{max-width:70ch;c
 <footer>Want to submit a layout? Email <span class="author">layouts@flashgauge.com</span>.</footer>
 <script>
 "use strict";
-const DISPLAY=720, MAGIC=0x19, CF_RGB565=0x12, CF_ARGB8888=0x10, HEADER=12;
-const SAMPLE={rpm:4200,speed:680,gas:1,neutral:1,blinker_l:1,blinker_r:0,oil:0,brights:0,engine:0,odometer:123456,trip:1234,oil_temp:194,coolant_temp:186,oil_temp_ok:1,coolant_temp_ok:1,clock:833,clock_h:8,clock_m:33,clock_pm:0};
+const DISPLAY=720, MAGIC=0x19, CF_RGB565=0x12, CF_ARGB8888=0x10, CF_RGB565A8=0x14, HEADER=12;
+const SAMPLE={rpm:4200,speed:680,gas:1,neutral:1,blinker_l:1,blinker_r:0,oil:0,brights:0,engine:0,odometer:123456,trip:1234,oil_temp:194,coolant_temp:186,oil_temp_ok:1,coolant_temp_ok:1,gear:3,gear_ok:1,clock:833,clock_h:8,clock_m:33,clock_pm:0};
 const CRC_TABLE=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[n]=c>>>0}return t})();
 function crc32(b){let c=0xffffffff;for(const x of b)c=CRC_TABLE[(c^x)&255]^(c>>>8);return(c^0xffffffff)>>>0}
 function parseFgl(bytes){if(bytes.length<8||bytes[0]!=70||bytes[1]!=71||bytes[2]!=76||bytes[3]!=49)throw Error("Not an FGL1 layout bundle");const d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),dec=new TextDecoder(),out=[];let o=8;const n=d.getUint16(4,true);for(let i=0;i<n;i++){if(o+2>bytes.length)throw Error("Truncated bundle");const pl=d.getUint16(o,true);o+=2;if(o+pl+12>bytes.length)throw Error("Truncated bundle");const path=dec.decode(bytes.subarray(o,o+pl));o+=pl;const size=d.getUint32(o,true);o+=4;const crc=d.getUint32(o,true);o+=4;const flags=d.getUint32(o,true);o+=4;if(o+size>bytes.length)throw Error("Truncated entry");const data=bytes.slice(o,o+size);o+=size;if(crc32(data)!==crc)throw Error(`CRC failed for ${path}`);out.push({path,bytes:data,jpeg:!!(flags&1)})}return out}
 function header(b){if(b.length<HEADER)return null;const d=new DataView(b.buffer,b.byteOffset,b.byteLength),a=d.getUint32(0,true),wh=d.getUint32(4,true),sr=d.getUint32(8,true);return{magic:a&255,cf:(a>>>8)&255,w:wh&65535,h:(wh>>>16)&65535,stride:sr&65535}}
-function decodeLvgl(b){const h=header(b);if(!h||h.magic!==MAGIC||!h.w||!h.h||b.length<HEADER+h.stride*h.h)return null;const c=document.createElement("canvas");c.width=h.w;c.height=h.h;const g=c.getContext("2d"),im=g.createImageData(h.w,h.h);if(h.cf===CF_RGB565){for(let y=0;y<h.h;y++){let s=HEADER+y*h.stride,q=y*h.w*4;for(let x=0;x<h.w;x++,s+=2,q+=4){const v=b[s]|b[s+1]<<8,r=(v>>11)&31,gg=(v>>5)&63,bb=v&31;im.data[q]=r*255/31;im.data[q+1]=gg*255/63;im.data[q+2]=bb*255/31;im.data[q+3]=255}}}else if(h.cf===CF_ARGB8888){for(let y=0;y<h.h;y++){let s=HEADER+y*h.stride,q=y*h.w*4;for(let x=0;x<h.w;x++,s+=4,q+=4){im.data[q]=b[s+2];im.data[q+1]=b[s+1];im.data[q+2]=b[s];im.data[q+3]=b[s+3]}}}else return null;g.putImageData(im,0,0);return c}
+function decodeLvgl(bytes) {
+  const h = header(bytes);
+  if (!h || h.magic !== MAGIC || !h.w || !h.h || h.w > DISPLAY || h.h > DISPLAY) return null;
+
+  const hasAlphaPlane = h.cf === CF_RGB565A8;
+  const isArgb = h.cf === CF_ARGB8888;
+  if (!hasAlphaPlane && !isArgb && h.cf !== CF_RGB565) return null;
+
+  const pixelBytes = isArgb ? 4 : 2;
+  if (h.stride < h.w * pixelBytes || (hasAlphaPlane && h.stride % 2)) return null;
+  const alphaStart = HEADER + h.stride * h.h;
+  const alphaStride = hasAlphaPlane ? h.stride / 2 : 0;
+  if (bytes.length < alphaStart + alphaStride * h.h) return null;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = h.w;
+  canvas.height = h.h;
+  const g = canvas.getContext("2d");
+  const pixels = g.createImageData(h.w, h.h);
+  for (let y = 0; y < h.h; y++) {
+    let src = HEADER + y * h.stride;
+    let dst = y * h.w * 4;
+    for (let x = 0; x < h.w; x++, src += pixelBytes, dst += 4) {
+      if (isArgb) {
+        pixels.data[dst] = bytes[src + 2];
+        pixels.data[dst + 1] = bytes[src + 1];
+        pixels.data[dst + 2] = bytes[src];
+        pixels.data[dst + 3] = bytes[src + 3];
+      } else {
+        const v = bytes[src] | (bytes[src + 1] << 8);
+        pixels.data[dst] = hasAlphaPlane ? Math.floor(((v >> 11) & 31) * 255 / 31) : ((v >> 11) & 31) * 255 / 31;
+        pixels.data[dst + 1] = hasAlphaPlane ? Math.floor(((v >> 5) & 63) * 255 / 63) : ((v >> 5) & 63) * 255 / 63;
+        pixels.data[dst + 2] = hasAlphaPlane ? Math.floor((v & 31) * 255 / 31) : (v & 31) * 255 / 31;
+        pixels.data[dst + 3] = hasAlphaPlane ? bytes[alphaStart + y * alphaStride + x] : 255;
+      }
+    }
+  }
+  g.putImageData(pixels, 0, 0);
+  return canvas;
+}
 async function jpegCanvas(b){const u=URL.createObjectURL(new Blob([b],{type:"image/jpeg"}));try{return await new Promise((res,rej)=>{const i=new Image;i.onload=()=>{const c=document.createElement("canvas");c.width=i.width;c.height=i.height;c.getContext("2d").drawImage(i,0,0);res(c)};i.onerror=()=>rej(Error("JPEG decode failed"));i.src=u})}finally{setTimeout(()=>URL.revokeObjectURL(u),1000)}}
 function inferNaming(paths){const a=paths.filter(p=>p!=="dash.json"&&!p.startsWith("font/")&&p.includes("/"));let dir="img/",ext=".bin";if(a.length){const d=a[0].slice(0,a[0].lastIndexOf("/")+1);if(a.every(p=>p.startsWith(d)))dir=d;const m=a[0].match(/(\.[^./]+)$/);if(m&&a.every(p=>p.endsWith(m[1])))ext=m[1]}return{dir,ext}}
 /* Match the Layout Studio's channel formatting. Speed stays in 0.1-unit
@@ -240,6 +279,44 @@ function binTextCanvas(font, text, color) {
 }
 
 
+function paintOrder(elements) {
+  return (elements || []).map((el, i) => ({ el, i, z: Number(el.z) || 0 }))
+    .sort((a, b) => (a.z - b.z) || (a.i - b.i))
+    .map(item => item.el);
+}
+function drawBar(g, el, bx, by) {
+  const w = Number(el.w) || 180, h = Number(el.h) || 24;
+  const radius = Number(el.radius) || 0, pad = Number(el.pad) || 0;
+  const x = bx - w / 2, y = by - h / 2;
+  g.fillStyle = el.bg || "#202020";
+  roundRect(g, x, y, w, h, radius);
+  g.fill();
+  if (el.border) {
+    g.strokeStyle = el.border;
+    g.lineWidth = Number(el.border_w) || 1;
+    g.stroke();
+  }
+
+  const iw = w - 2 * pad, ih = h - 2 * pad;
+  if (iw <= 0 || ih <= 0) return;
+  const b = el.bind || {};
+  const lo = Number(b.in_min) || 0;
+  const hi = Number.isFinite(Number(b.in_max)) ? Number(b.in_max) : 100;
+  const val = SAMPLE[b.channel] ?? lo;
+  const fraction = b.kind === "visible" ? 0.6
+    : hi > lo ? Math.max(0, Math.min(1, (val - lo) / (hi - lo))) : 0;
+  if (fraction === 0) return;
+
+  const vertical = ih > iw;
+  const fw = vertical ? iw : iw * fraction;
+  const fh = vertical ? ih * fraction : ih;
+  const fx = x + pad + (!vertical && el.reverse ? iw - fw : 0);
+  const fy = y + pad + (vertical && !el.reverse ? ih - fh : 0);
+  g.fillStyle = el.fill || "#f2a93b";
+  roundRect(g, fx, fy, fw, fh, Math.max(0, radius - pad));
+  g.fill();
+}
+
 async function renderLayout(file,canvas){const r=await fetch(`./layouts/${encodeURIComponent(file)}`,{cache:"no-store"});if(!r.ok)throw Error(`HTTP ${r.status}`);const entries=parseFgl(new Uint8Array(await r.arrayBuffer()));const je=entries.find(e=>e.path==="dash.json")||entries.find(e=>e.path.endsWith("/dash.json"));if(!je)throw Error("No dash.json");const doc=JSON.parse(new TextDecoder().decode(je.bytes));const naming=inferNaming(entries.map(e=>e.path));const assets=new Map, fonts=new Map;
 for(const e of entries){
   if(e===je)continue;
@@ -249,7 +326,12 @@ for(const e of entries){
     continue;
   }
   assets.set(e.path,e.jpeg?await jpegCanvas(e.bytes):decodeLvgl(e.bytes));
-}const asset=src=>assets.get(`${naming.dir}${src}${naming.ext}`);canvas.width=DISPLAY;canvas.height=DISPLAY;const g=canvas.getContext("2d"),cx=360,cy=360;g.fillStyle="#0b0d10";g.fillRect(0,0,720,720);for(const el of (doc.elements||[])){const x=Number(el.x)||0,y=Number(el.y)||0;g.save();if(el.bind?.kind==="visible")g.globalAlpha=.65;if(el.type==="image"){const a=asset(el.src);if(a)g.drawImage(a,cx+x-a.width/2,cy+y-a.height/2)}else if(el.type==="needle"){const a=asset(el.src),pv=Array.isArray(el.pivot)?el.pivot:[0,0],b=el.bind||{},lo=Number(b.in_min)||0,hi=Number(b.in_max)||11000,v=SAMPLE[b.channel]??lo,t=Math.max(0,Math.min(1,(v-lo)/(hi-lo||1))),ang=((Number(b.angle_start)||0)+(Number(b.angle_sweep)||0)*t)/10*Math.PI/180;if(a){const acx=cx+x,acy=cy+y,hx=acx+(pv[0]-a.width/2),hy=acy+(pv[1]-a.height/2);g.translate(hx,hy);g.rotate(ang);g.drawImage(a,-pv[0],-pv[1])}}else if(el.type==="label"){
+}const asset=src=>assets.get(`${naming.dir}${src}${naming.ext}`);canvas.width=DISPLAY;canvas.height=DISPLAY;const g=canvas.getContext("2d"),cx=360,cy=360;g.fillStyle="#0b0d10";g.fillRect(0,0,720,720);for(const el of paintOrder(doc.elements)){const x=Number(el.x)||0,y=Number(el.y)||0;g.save();if(el.bind?.kind==="visible"){
+  if(el.type==="label"){
+    const show=(SAMPLE[el.bind.channel]??0)!==0;
+    if(show===!!el.bind.invert){g.restore();continue;}
+  }else g.globalAlpha=.65;
+}if(el.type==="image"){const a=asset(el.src);if(a)g.drawImage(a,cx+x-a.width/2,cy+y-a.height/2)}else if(el.type==="needle"){const a=asset(el.src),pv=Array.isArray(el.pivot)?el.pivot:[0,0],b=el.bind||{},lo=Number(b.in_min)||0,hi=Number(b.in_max)||11000,v=SAMPLE[b.channel]??lo,t=Math.max(0,Math.min(1,(v-lo)/(hi-lo||1))),ang=((Number(b.angle_start)||0)+(Number(b.angle_sweep)||0)*t)/10*Math.PI/180;if(a){const acx=cx+x,acy=cy+y,hx=acx+(pv[0]-a.width/2),hy=acy+(pv[1]-a.height/2);g.translate(hx,hy);g.rotate(ang);g.drawImage(a,-pv[0],-pv[1])}}else if(el.type==="label"){
   if(el.bind?.hide_when && (SAMPLE[el.bind.hide_when] ?? 1)===0){g.restore();continue;}
   const text=labelText(el,doc),bf=fonts.get(`font/${el.font}.bin`);
   if(bf){
@@ -263,7 +345,9 @@ for(const e of entries){
     g.textAlign="center";g.textBaseline="middle";
     g.fillText(text,cx+x,cy+y);
   }
-}else if(el.type==="shape"){const w=Number(el.w)||20,h=Number(el.h)||20;g.fillStyle=el.bg||"#303030";if(el.round){g.beginPath();g.arc(cx+x,cy+y,Math.min(w,h)/2,0,Math.PI*2)}else{g.beginPath();g.rect(cx+x-w/2,cy+y-h/2,w,h)}g.fill();if(el.border){g.strokeStyle=el.border;g.lineWidth=Number(el.border_w)||1;g.stroke()}}else if(el.type==="bar"){const w=Number(el.w)||180,h=Number(el.h)||24,p=Number(el.pad)||0,b=el.bind||{},lo=Number(b.in_min)||0,hi=Number(b.in_max)||100,v=SAMPLE[b.channel]??lo,f=Math.max(0,Math.min(1,(v-lo)/(hi-lo||1))),x0=cx+x-w/2,y0=cy+y-h/2;g.fillStyle=el.bg||"#202020";roundRect(g,x0,y0,w,h,Number(el.radius)||0);g.fill();g.fillStyle=el.fill||"#f2a93b";roundRect(g,x0+p,y0+p,(w-2*p)*f,Math.max(0,h-2*p),Math.max(0,(Number(el.radius)||0)-p));g.fill()}g.restore()}return doc}
+}else if(el.type==="shape"){const w=Number(el.w)||20,h=Number(el.h)||20;g.fillStyle=el.bg||"#303030";if(el.round){g.beginPath();g.arc(cx+x,cy+y,Math.min(w,h)/2,0,Math.PI*2)}else{g.beginPath();g.rect(cx+x-w/2,cy+y-h/2,w,h)}g.fill();if(el.border){g.strokeStyle=el.border;g.lineWidth=Number(el.border_w)||1;g.stroke()}}else if(el.type==="bar"){
+  drawBar(g,el,cx+x,cy+y);
+}g.restore()}return doc}
 function escapeHtml(s){return String(s??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 async function load(){const gallery=document.getElementById("gallery"),status=document.getElementById("status");try{const r=await fetch("./layouts/layouts.json",{cache:"no-store"});if(!r.ok)throw Error(`manifest HTTP ${r.status}`);const manifest=await r.json(),items=manifest.layouts||[];if(!items.length){status.innerHTML='No layouts are published yet. Use <a class="btn" href="./configurator/">Create a layout</a>, then add the exported <code>.fglayout</code> file to the repository.';return}status.remove();for(const item of items){const card=document.createElement("article");card.className="card";const wrap=document.createElement("div");wrap.className="preview";const cv=document.createElement("canvas");wrap.appendChild(cv);const title=document.createElement("div");title.className="title";title.textContent=item.title||item.file;const meta=document.createElement("div");meta.className="meta";meta.textContent=item.author?`by ${item.author}`:item.file;const desc=document.createElement("div");desc.className="desc";desc.textContent=item.description||"";const actions=document.createElement("div");actions.className="actions";const dl=document.createElement("a");dl.className="btn";dl.href=`./layouts/${encodeURIComponent(item.file)}`;dl.download=item.file;dl.textContent="Download";const edit=document.createElement("a");edit.className="btn primary";edit.href=`./configurator/?layout=${encodeURIComponent(`/layouts/${item.file}`)}`;edit.textContent="Open in configurator";actions.append(dl,edit);card.append(wrap,title,meta,desc,actions);gallery.appendChild(card);renderLayout(item.file,cv).then(doc=>{const L=doc.layout||{};if(!item.title&&L.name)title.textContent=L.name;if(L.revision!=null)meta.textContent=`${item.author?`by ${item.author} · `:""}revision ${L.revision}`}).catch(e=>{const g=cv.getContext("2d");g.fillStyle="#0b0d10";g.fillRect(0,0,720,720);g.fillStyle="#e2484d";g.font="24px sans-serif";g.textAlign="center";g.fillText("Preview unavailable",360,345);g.fillStyle="#8b939e";g.font="16px monospace";g.fillText(e.message.slice(0,55),360,380)})}}catch(e){status.classList.add("bad");status.textContent=`Could not load the layout catalog: ${e.message}`}}
 load();
