@@ -4299,7 +4299,9 @@ $("btnExport").onclick = async () => {
  *                 2..16 points (FG_CURVE_MAX_PTS); fewer than 2 = no curve
  *   whole file <= 12032 bytes (FG_ADAPTER_CONFIG_MAX)
  * ------------------------------------------------------------------ */
-const VEH_DEFAULTS = { rpm_pulses_per_rev: 2, speed_pulses_per_rev: 4, wheel_circ_mm: 432 };
+/* 1919 mm is tireCircumference("180/55-17"). The firmware's own fallback, with
+ * nothing stored on the adapter, is still 432 (CALIB_DEFAULT_WHEEL_MM). */
+const VEH_DEFAULTS = { rpm_pulses_per_rev: 2, speed_pulses_per_rev: 4, wheel_circ_mm: 1919 };
 const GEAR_MAX = 8;              /* FG_GEAR_MAX */
 const CURVE_MAX_PTS = 16;
 const ADAPTER_CONFIG_MAX = 12032;
@@ -4583,7 +4585,7 @@ $("fileVehicle").onchange = async e => {
   } catch { say("vehLoadStatus", `${f.name} isn't valid JSON.`, true); }
 };
 $("btnVehNew").onclick = () => vehLoad({ ...VEH_DEFAULTS }, "vehicle.json",
-  "Started from the firmware's defaults (what the dash runs with nothing stored).");
+  "Started from defaults. The wheel is set for a 180/55-17 tire; change it if yours is different.");
 $("btnVehTire").onclick = () => {
   const mm = tireCircumference($("vehTire").value);
   if (mm == null) { $("vehTireOut").textContent = "Couldn't read that tire size — use width/aspect-rim, e.g. 180/55-17."; return; }
