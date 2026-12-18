@@ -4299,8 +4299,8 @@ $("btnExport").onclick = async () => {
  *                 2..16 points (FG_CURVE_MAX_PTS); fewer than 2 = no curve
  *   whole file <= 12032 bytes (FG_ADAPTER_CONFIG_MAX)
  * ------------------------------------------------------------------ */
-/* 1919 mm is tireCircumference("180/55-17"). The firmware's own fallback, with
- * nothing stored on the adapter, is still 432 (CALIB_DEFAULT_WHEEL_MM). */
+/* 1919 mm is tireCircumference("180/55-17"), the same default as the app and
+ * the firmware (CALIB_DEFAULT_WHEEL_MM). */
 const VEH_DEFAULTS = { rpm_pulses_per_rev: 2, speed_pulses_per_rev: 4, wheel_circ_mm: 1919 };
 const GEAR_MAX = 8;              /* FG_GEAR_MAX */
 const CURVE_MAX_PTS = 16;
