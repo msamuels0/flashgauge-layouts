@@ -1,6 +1,18 @@
 {
   "layouts": [
     {
+      "file": "asymmetric-dual-dial-rev2.fglayout",
+      "title": "Asymmetric Dual Dial",
+      "author": "FlashGauge",
+      "description": "Two needles layout"
+    },      
+    {
+      "file": "sportster-classic-2018.fglayout",
+      "title": "Sportster Classic",
+      "author": "FlashGauge",
+      "description": "Classic layout"
+    },      
+    {
       "file": "ivory-cafe-racer-rev3.fglayout",
       "title": "Ivory Cafe Racer 3",
       "author": "FlashGauge",
@@ -47,12 +59,6 @@
       "title": "Bar Graphs",
       "author": "FlashGauge",
       "description": "Bar graph based FlashGauge layout"
-    },
-    {
-      "file": "untitled-layout-rev7.fglayout",
-      "title": "Dual Needles",
-      "author": "FlashGauge",
-      "description": "Two Gauges FlashGauge layout"
     }
   ]
 }
