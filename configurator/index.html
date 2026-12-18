@@ -307,6 +307,9 @@
   .tabs button[aria-selected="true"] { color: var(--amber); border-bottom-color: var(--amber); }
   .tabpane { display: flex; flex-direction: column; gap: 22px; }
   .tabpane[hidden] { display: none; }
+  /* Vehicle settings aren't part of a layout, so nothing of the layout shows beside them. */
+  body.on-vehicle main { grid-template-columns: minmax(0, 720px); justify-content: center; }
+  body.on-vehicle .stage, body.on-vehicle header .ident { display: none; }
 
   /* ---- simulator ---- */
   .sim-transport { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -464,6 +467,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" id="tabBtnBuild" aria-selected="true">Build</button>
       <button role="tab" id="tabBtnSim" aria-selected="false">Simulate</button>
+      <button role="tab" id="tabBtnVehicle" aria-selected="false">Vehicle</button>
     </div>
 
     <div class="tabpane" id="paneSim" hidden>
@@ -595,11 +599,16 @@
       </details>
     </section>
 
+    </div><!-- /paneBuild -->
+
+    <div class="tabpane" id="paneVehicle" hidden>
+
     <section class="block" id="vehicleBlock">
       <h2>Vehicle settings</h2>
-      <p class="hint">Per-bike numbers that live on the harness adapter, not in the layout:
-        they stay with the bike when the layout changes. Export vehicle.json, then import
-        it in the app's Vehicle tab and save it to the dash.</p>
+      <p class="hint">What the dash needs to know about your bike. These are separate from any
+        layout: they're stored on the harness adapter, so they stay with the bike when the
+        layout changes. You can also set them in the app's Vehicle tab. To use this page,
+        export vehicle.json, then import it there and save it to the dash.</p>
       <div class="row">
         <button id="btnVehOpen">Open vehicle.json</button>
         <button id="btnVehNew">Start from defaults</button>
@@ -648,7 +657,7 @@
       </div>
     </section>
 
-    </div><!-- /paneBuild -->
+    </div><!-- /paneVehicle -->
   </div>
 </main>
 
@@ -664,6 +673,7 @@
       <a href="#help-build">Build tab</a>
       <a href="#help-sim">Simulate tab</a>
       <a href="#help-install">Installing</a>
+      <a href="#help-vehicle">Vehicle tab</a>
       <a href="#help-limits">Limits &amp; tips</a>
     </nav>
 
@@ -674,7 +684,7 @@
       <li><b>Build</b> the layout on the Build tab.</li>
       <li><b>Simulate</b> it on the Simulate tab to check that it behaves the way you expect.</li>
       <li><b>Export</b> one <code>.fglayout</code> file.</li>
-      <li><b>Install</b> it from the FlashGauge app's Update tab.</li>
+      <li><b>Install</b> it from the FlashGauge app's Layout tab.</li>
     </ol>
     <p>The dial on the left is a true-size preview of the 720 × 720 round screen. Anything
       outside the circle never shows on the dash. The gauge under the dial shows how much of the
@@ -786,16 +796,18 @@
       their painted "off" icons, and numbers fit their space at their widest (for example 188.8
       or 12:59 PM).</p>
 
-    <h3 id="help-install">Installing, and vehicle settings</h3>
+    <h3 id="help-install">Installing</h3>
     <p>Move the exported <code>.fglayout</code> file to your phone, open the FlashGauge app, and
-      choose the file in the <b>Update</b> tab. The dash holds one layout at a time, so installing
+      choose the file in the <b>Layout</b> tab. The dash holds one layout at a time, so installing
       a layout replaces the old one. Your odometer and vehicle settings are kept. If an install is
       interrupted, the dash shows its built-in layout until you install again.</p>
     <p>To change a layout later, open the same <code>.fglayout</code> in the studio, make your
       changes and export again. The new file has the next revision number.</p>
-    <p><b>Vehicle settings</b> (the last section on the Build tab) are the per-bike numbers that
-      make the readings correct. They're stored with the bike's wiring adapter, not the layout, so
-      they survive layout changes.</p>
+
+    <h3 id="help-vehicle">Vehicle tab</h3>
+    <p>Vehicle settings are the per-bike numbers that make the readings correct. They're stored
+      with the bike's wiring adapter, not the layout, so they survive layout changes, and you don't
+      need a layout open to set them.</p>
     <p>What you can change depends on your adapter. With the <b>universal adapter</b> you set
       everything below. A <b>bike-specific adapter</b> already knows its bike: you can change what
       varies from bike to bike, such as tire size, but fixed values such as tach pulses (set by the
@@ -837,7 +849,7 @@
         "speed (0.1 mph)".</li>
       <li><b>Drag and drop works.</b> Drop a <code>.fglayout</code> to open it, a photo to make it
         the background, a font file to add it under Fonts, or a vehicle.json to load it into
-        Vehicle settings.</li>
+        the Vehicle tab.</li>
       <li><b>Each blinker gets its own image.</b> Choosing an image for one element never changes
         another, even if they started with the same built-in artwork.</li>
       <li><b>Watch the warnings at export.</b> A warning such as a label whose font is missing a
@@ -3254,7 +3266,7 @@ for (const b of document.querySelectorAll("[data-add]"))
 /* Arrow keys nudge the selected element; Delete removes it. Never while
  * typing in a field. */
 document.addEventListener("keydown", e => {
-  if (sim.on || $("helpDlg").open) return;   // keys belong to the guide while it's open
+  if ($("paneBuild").hidden || $("helpDlg").open) return;   // only Build edits; keys belong to the guide while it's open
   const t = e.target;
   if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
             t.tagName === "SELECT" || t.isContentEditable)) return;
@@ -5062,16 +5074,18 @@ function simLeave() {
 }
 
 function showTab(which) {
-  const simTab = which === "sim";
-  $("tabBtnBuild").setAttribute("aria-selected", String(!simTab));
-  $("tabBtnSim").setAttribute("aria-selected", String(simTab));
-  $("paneBuild").hidden = simTab;
-  $("paneSim").hidden = !simTab;
-  if (simTab && !sim.on) simEnter();
-  if (!simTab && sim.on) simLeave();
+  for (const [name, btn, pane] of [["build", "tabBtnBuild", "paneBuild"], ["sim", "tabBtnSim", "paneSim"],
+                                   ["vehicle", "tabBtnVehicle", "paneVehicle"]]) {
+    $(btn).setAttribute("aria-selected", String(name === which));
+    $(pane).hidden = name !== which;
+  }
+  document.body.classList.toggle("on-vehicle", which === "vehicle");
+  if (which === "sim" && !sim.on) simEnter();
+  if (which !== "sim" && sim.on) simLeave();
 }
 $("tabBtnBuild").onclick = () => showTab("build");
 $("tabBtnSim").onclick = () => showTab("sim");
+$("tabBtnVehicle").onclick = () => showTab("vehicle");
 $("simKey").onclick = () => simKeyOn();
 $("simRide").onclick = () => (sim.scenario === "ride" ? simStopScenario() : simStartScenario("ride"));
 $("simWarm").onclick = () => (sim.scenario === "warm" ? simStopScenario() : simStartScenario("warm"));
@@ -5087,6 +5101,9 @@ document.addEventListener("drop", async e => {
   // Route by type: .fglayout -> open, vehicle.json -> vehicle panel,
   // image -> background, font -> Fonts, anything else -> a file in the layout.
   for (const f of e.dataTransfer.files) {
+    // Everything but a vehicle.json belongs to the layout, so go there to show it.
+    const onVehicle = document.body.classList.contains("on-vehicle");
+    if (onVehicle && !/\.json$/i.test(f.name)) showTab("build");
     if (/\.fglayout$/i.test(f.name)) {
       try {
         await importFgl(await readBytes(f), f.name);
@@ -5097,12 +5114,13 @@ document.addEventListener("drop", async e => {
       try {
         const doc = JSON.parse(await f.text());
         if (looksLikeVehicle(doc)) {           // vehicle.json -> its own panel
+          showTab("vehicle");
           vehLoad(doc, f.name, `Loaded ${f.name}.`);
-          $("vehicleBlock").scrollIntoView({ behavior: "smooth", block: "start" });
           continue;
         }
-        say("layoutStatus", `Layouts open from .fglayout files — ${f.name} wasn't loaded.`, true);
-      } catch { say("layoutStatus", `${f.name} isn't valid JSON.`, true); }
+        if (onVehicle) say("vehLoadStatus", `${f.name} doesn't look like vehicle settings.`, true);
+        else say("layoutStatus", `Layouts open from .fglayout files — ${f.name} wasn't loaded.`, true);
+      } catch { say(onVehicle ? "vehLoadStatus" : "layoutStatus", `${f.name} isn't valid JSON.`, true); }
     } else if (f.type.startsWith("image/")) {
       loadPhoto(f);
     } else {
